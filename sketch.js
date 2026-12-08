@@ -10,7 +10,8 @@ const JOIN_URL = 'https://sleepiitiffy.github.io/atelier-1-phase-2/';
 const CREATURE_SCALE = 0.2;
 const BODY_POINTS = 90;
 const IDLE_SPEED = 0.004;       // slower idle breathing
-const REACTION_STRENGTH = 1.8;  // how far a touch deforms the body
+const REACTION_STRENGTH = 1.4;  // how far a touch deforms the body
+const DRAG_EASE = 0.12;         // how smoothly disp follows the drag target
 const SETTLE_SPEED = 0.035;     // lower = wobble lasts longer
 const TOUCH_FLASH = 0.5;        // brightness kick on touch
 const DRAG_LURCH = 0.04;        // how much a drag shoves the whole creature
@@ -68,6 +69,7 @@ const PALETTES = [
 ];
 
 let disp = [];
+let dispTarget = [];
 let driftX = 0, driftY = 0;
 let velX = 0, velY = 0;
 let asymmetry = 0;
@@ -160,8 +162,8 @@ function loadState() {
 function featuresToArray() {
   const arr = [];
   for (const f of features) {
-    const code = f.type === 'tendril' ? 0 : f.type === 'pearl' ? 1 : f.type === 'membrane' ? 2 : 3;
-    arr.push(code, Math.round(f.angle * 10) / 10, Math.round((f.growth || 0) * 100) / 100);
+    const typeCode = f.type === 'tendril' ? 0 : f.type === 'pearl' ? 1 : f.type === 'membrane' ? 2 : 3;
+    arr.push(typeCode, Math.round(f.angle * 10) / 10, Math.round((f.growth || 0) * 100) / 100);
   }
   return arr;
 }
@@ -215,7 +217,7 @@ function setup() {
   background(0);
   lockGestures();
   angleMode(DEGREES);
-  for (let i = 0; i < BODY_POINTS; i++) disp[i] = 0;
+  for (let i = 0; i < BODY_POINTS; i++) { disp[i] = 0; dispTarget[i] = 0; }
   buildTexture();
   const had = loadState();
   if (!had) {
@@ -517,7 +519,10 @@ function draw() {
   const maxDrift = min(width, height) * 0.15;
   driftX = constrain(driftX, -maxDrift, maxDrift);
   driftY = constrain(driftY, -maxDrift, maxDrift);
-  for (let i = 0; i < BODY_POINTS; i++) disp[i] = lerp(disp[i], 0, SETTLE_SPEED);
+  for (let i = 0; i < BODY_POINTS; i++) {
+    dispTarget[i] *= 0.9;                       // target relaxes
+    disp[i] = lerp(disp[i], dispTarget[i], 0.15); // body follows smoothly
+  }
   updateTapPulses();
   for (let i = slimeDents.length - 1; i >= 0; i--) {
     slimeDents[i].life *= 1 - SLIME_SETTLE;
@@ -662,7 +667,9 @@ function applyTouchReaction(tx, ty, strength, pull) {
       // Outward drag or plain touch: push out, with a soft squash on the far side.
       push = influence * REACTION_STRENGTH - max(0, -facing) * 0.5 * strength;
     }
-    disp[i] += max(-maxPush, min(maxPush, push * baseR * 0.5));
+    // Drag eases toward this target instead of stacking harsh impulses.
+    const val = max(-maxPush, min(maxPush, push * baseR * 0.5));
+    dispTarget[i] = lerp(dispTarget[i], val, DRAG_EASE);
   }
   burst = max(burst, TOUCH_FLASH * strength);
   ripples.push({ x: tx, y: ty, r: baseR * 0.15, a: 170 });
@@ -769,8 +776,11 @@ function mouseDragged() {
       if (d < bestD) { bestD = d; best = i; }
     }
     if (best >= 0 && bestD < SLIME_WIDTH) {
-      slimeDents[best].life = min(1, slimeDents[best].life + 0.25);
-      slimeDents[best].ang = ang;
+      slimeDents[best].life = lerp(slimeDents[best].life, 0.8, 0.15);
+      let dA = ang - slimeDents[best].ang;
+      if (dA > 180) dA -= 360;
+      if (dA < -180) dA += 360;
+      slimeDents[best].ang = (slimeDents[best].ang + dA * 0.15 + 360) % 360;
     } else if (slimeDents.length < 6) {
       slimeDents.push({ ang, life: 0.7 });
     }
