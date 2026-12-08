@@ -25,7 +25,8 @@ const SHRINK_SPEED = 0.002;     // gentle easing back to starting size
 const TAP_PULSE_SPEED = 1.1;    // how fast the tap wave travels across the body
 const TAP_PULSE_SIZE = 0.13;    // height of the tap wave
 const TAP_PULSE_FADE = 0.975;   // slower fade = longer jello (0..1)
-const TAP_HUE_SHIFT = 2;        // hue nudge per tap
+const TAP_HUE_SHIFT = 0;        // taps no longer shift hue; interactions do
+const SHAKE_HUE_SHIFT = 6;      // colour change from a shake
 const SLIME_DENT = 0.45;        // depth of a slime dent (fraction of body radius)
 const SLIME_WIDTH = 34;         // angular width of the dent (degrees)
 const SLIME_SETTLE = 0.025;     // how fast a dent sags back (0..1)
@@ -55,6 +56,17 @@ const TEX_CHECKERS = 9;    // checker beads from reference 1
 const TEX_SHARDS = 4;      // translucent facets
 const TEX_CLUSTERS = 3;    // clustered pearl-like growths
 
+// Each creature picks one of these palettes at birth, then randomizes within it.
+// Wide enough that phones don't all circle through the same colours.
+const PALETTES = [
+  { h: 320, spread: 26, s: [18, 42], b: [55, 80] }, // magenta / lavender
+  { h: 265, spread: 24, s: [16, 38], b: [58, 82] }, // violet
+  { h: 195, spread: 22, s: [14, 34], b: [58, 82] }, // teal / blue
+  { h: 30,  spread: 24, s: [16, 38], b: [58, 82] }, // amber / peach
+  { h: 95,  spread: 22, s: [14, 32], b: [56, 80] }, // moss / sage
+  { h: 350, spread: 22, s: [16, 36], b: [58, 82] }  // rose
+];
+
 let disp = [];
 let driftX = 0, driftY = 0;
 let velX = 0, velY = 0;
@@ -65,6 +77,8 @@ let colourGrowth = 0;
 let burst = 0;
 let lastSave = 0;
 let hueBase = 30, satBase = 25, briBase = 75;
+let shapeSeed = 0;         // unique per creature: decides its starting silhouette
+let paletteIndex = 0;      // which palette family this creature was born with
 let features = [];
 let specks = [], ribs = [], checkers = [], shards = [], clusters = [];
 let ripples = [];
@@ -134,6 +148,8 @@ function loadState() {
     if (typeof s.hueBase === 'number') hueBase = s.hueBase;
     if (typeof s.satBase === 'number') satBase = s.satBase;
     if (typeof s.briBase === 'number') briBase = s.briBase;
+    if (typeof s.shapeSeed === 'number') shapeSeed = s.shapeSeed;
+    if (typeof s.paletteIndex === 'number') paletteIndex = s.paletteIndex;
     if (Array.isArray(s.features)) features = s.features.filter(f => f && typeof f.angle === 'number');
     return true;
   } catch (e) {}
@@ -165,11 +181,11 @@ function featuresFromArray(arr) {
 
 function saveState() {
   try {
-    const s = { asymmetry, sizeGrowth, glowGrowth, colourGrowth, hueBase, satBase, briBase, features };
+    const s = { asymmetry, sizeGrowth, glowGrowth, colourGrowth, hueBase, satBase, briBase, shapeSeed, paletteIndex, features };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
     if (window.shareConnected && !window.shareIsHost && typeof shareSetMe === 'function') {
       shareSetMe('traits', {
-        hueBase, satBase, briBase, sizeGrowth, asymmetry, glowGrowth, colourGrowth
+        hueBase, satBase, briBase, sizeGrowth, asymmetry, glowGrowth, colourGrowth, shapeSeed
       });
       shareSetMe('features', featuresToArray());
     }
@@ -187,6 +203,7 @@ function readGuest(g) {
     b: typeof t.briBase === 'number' ? t.briBase : briBase,
     sg: typeof t.sizeGrowth === 'number' ? t.sizeGrowth : 1,
     asym: typeof t.asymmetry === 'number' ? t.asymmetry : 0,
+    seed: typeof t.shapeSeed === 'number' ? t.shapeSeed : shapeSeed,
     feats: featuresFromArray(g.features)
   };
 }
@@ -202,9 +219,19 @@ function setup() {
   buildTexture();
   const had = loadState();
   if (!had) {
-    hueBase = random(280, 340);
-    satBase = random(18, 40);
-    briBase = random(55, 80);
+    // Born unique: a random silhouette seed and a random palette family.
+    shapeSeed = floor(random(1, 1e9));
+    paletteIndex = floor(random(PALETTES.length));
+    const P = PALETTES[paletteIndex];
+    hueBase = (P.h + random(-P.spread, P.spread) + 360) % 360;
+    satBase = random(P.s[0], P.s[1]);
+    briBase = random(P.b[0], P.b[1]);
+    asymmetry = random(0.02, 0.18);
+    // A few starting lobes so silhouettes differ from the first frame.
+    const n = floor(random(2, 5));
+    for (let i = 0; i < n; i++) {
+      features.push({ type: 'lobe', angle: random(360), growth: random(0.04, 0.12) });
+    }
   }
   setShakeThreshold(SHAKE_THRESHOLD);
 
@@ -223,7 +250,7 @@ function setup() {
     shared: {},
     sendInterval: SEND_INTERVAL,
     me: {
-      traits: { hueBase, satBase, briBase, sizeGrowth, asymmetry, glowGrowth, colourGrowth },
+      traits: { hueBase, satBase, briBase, sizeGrowth, asymmetry, glowGrowth, colourGrowth, shapeSeed },
       features: []
     }
   });
@@ -324,7 +351,8 @@ function drawTexture(cx, cy, baseR, radii, h, s, b) {
   pop();
 }
 
-function drawCreature(cx, cy, baseR, h, s, b, pulse, asym, tOffset, feats) {
+function drawCreature(cx, cy, baseR, h, s, b, pulse, asym, tOffset, feats, seed) {
+  noiseSeed(seed || shapeSeed || 1);
   const t = (frameCount + tOffset) * IDLE_SPEED;
   const radii = [];
   const lobes = (feats || []).filter(f => f.type === 'lobe');
@@ -457,7 +485,7 @@ function draw() {
     noStroke();
     fill((avgH + 30) % 360, avgS * 0.3, avgB, 20);
     circle(cx, cy, baseR * 2.2 * pulse);
-    drawCreature(cx, cy, baseR, avgH, avgS, avgB, pulse, avgA, 0, []);
+    drawCreature(cx, cy, baseR, avgH, avgS, avgB, pulse, avgA, 0, [], shapeSeed);
 
     if (guests.length === 0) {
       fill(0, 0, 100, 90);
@@ -471,7 +499,7 @@ function draw() {
         const ang = (i / guests.length) * 360;
         drawCreature(cx + cos(ang) * r, cy + sin(ang) * r,
           min(width, height) * SATELLITE_SCALE * snap.sg,
-          snap.h, snap.s, snap.b, pulse, snap.asym, i * 10, snap.feats);
+          snap.h, snap.s, snap.b, pulse, snap.asym, i * 10, snap.feats, snap.seed);
       }
     }
     return;
@@ -505,6 +533,8 @@ function draw() {
       tapPulses.push({ angle: ang, radius: 0, life: MIC_PULSE / TAP_PULSE_SIZE });
       ripples.push({ x: hx + cos(ang) * baseR * 0.5, y: hy + sin(ang) * baseR * 0.5, r: baseR * 0.2, a: 150 });
       burst = max(burst, 0.6);
+      colourGrowth = min(1, colourGrowth + 0.06); // sound enriches colour
+      hueBase = (hueBase + SHAKE_HUE_SHIFT * 0.5) % 360;
       lastInteraction = millis();
     }
   }
@@ -531,7 +561,7 @@ function draw() {
   fill(hueNow, satNow * 0.5, briNow, constrain(glowAlpha, 0, 60));
   circle(cx, cy, baseR * 1.3 * pulse * 2);
 
-  drawCreature(cx, cy, baseR, hueNow, satNow, briNow, pulse, asymmetry, 0, features);
+  drawCreature(cx, cy, baseR, hueNow, satNow, briNow, pulse, asymmetry, 0, features, shapeSeed);
   drawRipples();
 
   for (let k = 0; k < 3; k++) {
@@ -548,6 +578,7 @@ function draw() {
 function deviceShaken() {
   if (window.shareIsHost) return;
   lastInteraction = millis();
+  hueBase = (hueBase + SHAKE_HUE_SHIFT) % 360; // shake shifts colour, not taps
   burst = 1;
   glowGrowth = min(1, glowGrowth + SHAKE_GROWTH);
   colourGrowth = min(1, colourGrowth + SHAKE_GROWTH * 0.8);
@@ -635,7 +666,8 @@ function applyTouchReaction(tx, ty, strength, pull) {
   }
   burst = max(burst, TOUCH_FLASH * strength);
   ripples.push({ x: tx, y: ty, r: baseR * 0.15, a: 170 });
-  if (pull >= 0) sizeGrowth = min(1.25, sizeGrowth + GROWTH_RATE * strength);
+  // Size is shaped by drag distance/tilt/shake, not by counting taps.
+  if (pull > 0) sizeGrowth = min(1.25, sizeGrowth + GROWTH_RATE * strength);
 }
 
 function updateTapPulses() {
