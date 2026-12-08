@@ -26,6 +26,12 @@ const TAP_PULSE_SPEED = 1.1;    // how fast the tap wave travels across the body
 const TAP_PULSE_SIZE = 0.13;    // height of the tap wave
 const TAP_PULSE_FADE = 0.975;   // slower fade = longer jello (0..1)
 const TAP_HUE_SHIFT = 2;        // hue nudge per tap
+const SLIME_DENT = 0.45;        // depth of a slime dent (fraction of body radius)
+const SLIME_WIDTH = 34;         // angular width of the dent (degrees)
+const SLIME_SETTLE = 0.025;     // how fast a dent sags back (0..1)
+const MIC_THRESHOLD = 0.06;     // mic level that triggers a ripple
+const MIC_COOLDOWN = 700;       // ms between sound reactions
+const MIC_PULSE = 0.12;         // size of the sound-driven wave
 const TILT_FORCE = 0.15;
 const TILT_GROWTH = 0.0004;
 const SHAKE_THRESHOLD = 25;
@@ -66,6 +72,8 @@ let pinchDist = 0;
 let lastInteraction = 0;
 let lastDragX = null, lastDragY = null;
 let tapPulses = [];
+let slimeDents = [];
+let mic, amplitude, lastSoundAt = 0;
 
 // Generate the texture once, deterministically, so it stays put frame to frame.
 function buildTexture() {
@@ -200,6 +208,14 @@ function setup() {
   }
   setShakeThreshold(SHAKE_THRESHOLD);
 
+  // Microphone only when p5.sound is loaded (script tag in index.html).
+  if (typeof p5.AudioIn === 'function') {
+    mic = new p5.AudioIn();
+    amplitude = new p5.Amplitude();
+    mic.disconnect();      // keep the live mic out of the speakers
+    mic.connect(amplitude);
+  }
+
   shareSetup({
     host: SHARE_HOST,
     room: ROOM,
@@ -212,7 +228,12 @@ function setup() {
     }
   });
 
-  enablePermissionsTap(['gyro', 'share'], 'Tap to enable motion and join the room');
+  // One combined tap: p5-phone removes earlier activation UI when a new one is added.
+  const perms = mic ? ['gyro', 'share', 'mic'] : ['gyro', 'share'];
+  const msg = mic
+    ? 'Tap to enable motion, microphone and join the room'
+    : 'Tap to enable motion and join the room';
+  enablePermissionsTap(perms, msg);
 
   // Room and host are fixed in this sketch, so a phone only needs the page URL.
   // Keep the QR short (no share params) and large so it scans reliably.
@@ -320,8 +341,18 @@ function drawCreature(cx, cy, baseR, h, s, b, pulse, asym, tOffset, feats) {
         r += baseR * (L.growth || 0) * 0.35 * (1 + cos(PI * da / LOBE_WIDTH));
       }
     }
-    // Tap waves are a participant-only effect; the host view is read-only.
+    // Slime dents: a deep local sag with a slight raised rim, sags back over time.
     if (!window.shareIsHost) {
+      for (const d of slimeDents) {
+        let da = abs(a - d.ang);
+        if (da > 180) da = 360 - da;
+        if (da < SLIME_WIDTH) {
+          const n = da / SLIME_WIDTH;
+          const sag = -(1 - n * n) - 0.25 * (1 - abs(n - 0.8) / 0.2 > 0 ? (1 - abs(n - 0.8) / 0.2) : 0);
+          r += baseR * SLIME_DENT * d.life * sag;
+        }
+      }
+      // Tap waves are participant-only; the host view is read-only.
       for (const tp of tapPulses) {
         let da = abs(a - tp.angle);
         if (da > 180) da = 360 - da;
@@ -460,6 +491,23 @@ function draw() {
   driftY = constrain(driftY, -maxDrift, maxDrift);
   for (let i = 0; i < BODY_POINTS; i++) disp[i] = lerp(disp[i], 0, SETTLE_SPEED);
   updateTapPulses();
+  for (let i = slimeDents.length - 1; i >= 0; i--) {
+    slimeDents[i].life *= 1 - SLIME_SETTLE;
+    if (slimeDents[i].life < 0.05) slimeDents.splice(i, 1);
+  }
+  // Loud noise: ripple and react. Gate on micOpen (stream really live).
+  if (window.micOpen && amplitude) {
+    const level = amplitude.getLevel();
+    if (level > MIC_THRESHOLD && millis() - lastSoundAt > MIC_COOLDOWN) {
+      lastSoundAt = millis();
+      const hx = width / 2 + driftX, hy = height / 2 + driftY;
+      const ang = random(360);
+      tapPulses.push({ angle: ang, radius: 0, life: MIC_PULSE / TAP_PULSE_SIZE });
+      ripples.push({ x: hx + cos(ang) * baseR * 0.5, y: hy + sin(ang) * baseR * 0.5, r: baseR * 0.2, a: 150 });
+      burst = max(burst, 0.6);
+      lastInteraction = millis();
+    }
+  }
   burst *= 0.92;
   // After a quiet period, drift gently back to the starting size.
   if (millis() - lastInteraction > SHRINK_DELAY && abs(sizeGrowth - 1) > 0.001) {
@@ -646,6 +694,7 @@ function spawnTap(x, y) {
   const cy = height / 2 + driftY;
   const angle = (atan2(y - cy, x - cx) + 360) % 360;
   tapPulses.push({ angle, radius: 0, life: 1 });
+  if (slimeDents.length < 6) slimeDents.push({ angle, life: 0.45 });
   hueBase = (hueBase + TAP_HUE_SHIFT) % 360;
   applyTouchReaction(x, y, 1);
   growPearlNear(x, y);
@@ -678,6 +727,22 @@ function mouseDragged() {
   const rNow = dist(nx, ny, cx, cy);
   const rPrev = dist(px, py, cx, cy);
   const pull = rNow < rPrev - 0.5 ? -1 : (rNow > rPrev + 0.5 ? 1 : 0);
+
+  if (pull < 0 && !window.shareIsHost) {
+    const ang = (atan2(ny - cy, nx - cx) + 360) % 360;
+    let best = -1, bestD = 999;
+    for (let i = 0; i < slimeDents.length; i++) {
+      let d = abs(slimeDents[i].ang - ang);
+      if (d > 180) d = 360 - d;
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    if (best >= 0 && bestD < SLIME_WIDTH) {
+      slimeDents[best].life = min(1, slimeDents[best].life + 0.25);
+      slimeDents[best].ang = ang;
+    } else if (slimeDents.length < 6) {
+      slimeDents.push({ ang, life: 0.7 });
+    }
+  }
 
   const dx = nx - px;
   const dy = ny - py;
