@@ -239,7 +239,9 @@ function setup() {
 
   // Microphone only when p5.sound is loaded (script tag in index.html).
   if (typeof p5.AudioIn === 'function') {
-    mic = new p5.AudioIn();
+    // p5-phone starts a GLOBAL `mic` through mic.start(); assign to window so it finds it.
+    window.mic = new p5.AudioIn();
+    mic = window.mic;
     amplitude = new p5.Amplitude();
     mic.disconnect();      // keep the live mic out of the speakers
     mic.connect(amplitude);
@@ -378,7 +380,8 @@ function drawCreature(cx, cy, baseR, h, s, b, pulse, asym, tOffset, feats, seed)
         if (da > 180) da = 360 - da;
         if (da < SLIME_WIDTH) {
           const n = da / SLIME_WIDTH;
-          const sag = -(1 - n * n) - 0.25 * (1 - abs(n - 0.8) / 0.2 > 0 ? (1 - abs(n - 0.8) / 0.2) : 0);
+          const rim = max(0, 1 - abs(n - 0.8) / 0.2);
+          const sag = -(1 - n * n) + 0.25 * rim;
           r += baseR * SLIME_DENT * d.life * sag;
         }
       }
@@ -528,6 +531,9 @@ function draw() {
     slimeDents[i].life *= 1 - SLIME_SETTLE;
     if (slimeDents[i].life < 0.05) slimeDents.splice(i, 1);
   }
+  const cx = width / 2 + driftX, cy = height / 2 + driftY;
+  const baseR = min(width, height) * CREATURE_SCALE * sizeGrowth;
+
   // Loud noise: ripple and react. Gate on micOpen (stream really live).
   if (window.micOpen && amplitude) {
     const level = amplitude.getLevel();
@@ -550,8 +556,6 @@ function draw() {
   }
   if (millis() - lastSave > SAVE_INTERVAL) { saveState(); lastSave = millis(); }
 
-  const cx = width / 2 + driftX, cy = height / 2 + driftY;
-  const baseR = min(width, height) * CREATURE_SCALE * sizeGrowth;
   const pulse = 1 + 0.03 * sin(frameCount * 0.02);
   const hueNow = hueBase % 360;
   const satNow = constrain(satBase + colourGrowth * 10, 0, 100);
