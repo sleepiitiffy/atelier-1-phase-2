@@ -34,6 +34,10 @@ const SLIME_SETTLE = 0.025;     // how fast a dent sags back (0..1)
 const MIC_THRESHOLD = 0.06;     // mic level that triggers a ripple
 const MIC_COOLDOWN = 700;       // ms between sound reactions
 const MIC_PULSE = 0.12;         // size of the sound-driven wave
+const TONE_LEVEL = 0.12;        // loudness of the oscillator
+const TONE_DECAY = 0.96;        // how fast a tone fades
+const TAP_TONE_FREQ = 220;      // base tone on tap
+const SOUND_TONE_FREQ = 440;    // base tone on loud noise
 const TILT_FORCE = 0.15;
 const TILT_GROWTH = 0.0004;
 const SHAKE_THRESHOLD = 25;
@@ -90,6 +94,7 @@ let lastDragX = null, lastDragY = null;
 let tapPulses = [];
 let slimeDents = [];
 let mic, amplitude, lastSoundAt = 0;
+let tone, toneLevel = 0;
 
 // Generate the texture once, deterministically, so it stays put frame to frame.
 function buildTexture() {
@@ -245,6 +250,13 @@ function setup() {
     amplitude = new p5.Amplitude();
     mic.disconnect();      // keep the live mic out of the speakers
     mic.connect(amplitude);
+  }
+
+  // Generated sound for taps and loud noises (p5.sound; unlocked by the tap).
+  if (typeof p5.Oscillator === 'function') {
+    tone = new p5.Oscillator('sine');
+    tone.amp(0);
+    tone.start();
   }
 
   shareSetup({
@@ -543,7 +555,8 @@ function draw() {
       const hx = width / 2 + driftX, hy = height / 2 + driftY;
       const ang = random(360);
       tapPulses.push({ angle: ang, radius: 0, life: MIC_PULSE / TAP_PULSE_SIZE });
-      ripples.push({ x: hx + cos(ang) * baseR * 0.5, y: hy + sin(ang) * baseR * 0.5, r: baseR * 0.2, a: 150 });
+      ripples.push({ x: hx + cos(ang) * baseR * 0.5, y: hy + sin(ang) * baseR * 0.5, r: baseR * 0.15, a: 160, rings: 3 });
+      playTone(SOUND_TONE_FREQ + random(-60, 60), TONE_LEVEL);
       burst = max(burst, 0.6);
       colourGrowth = min(1, colourGrowth + 0.06); // sound enriches colour
       hueBase = (hueBase + SHAKE_HUE_SHIFT * 0.5) % 360;
@@ -551,6 +564,11 @@ function draw() {
     }
   }
   burst *= 0.92;
+  if (tone) {
+    toneLevel *= TONE_DECAY;
+    if (toneLevel < 0.001) toneLevel = 0;
+    tone.amp(toneLevel);
+  }
   // After a quiet period, drift gently back to the starting size.
   if (millis() - lastInteraction > SHRINK_DELAY && abs(sizeGrowth - 1) > 0.001) {
     sizeGrowth = lerp(sizeGrowth, 1, SHRINK_SPEED);
@@ -677,9 +695,16 @@ function applyTouchReaction(tx, ty, strength, pull) {
     dispTarget[i] = lerp(dispTarget[i], val, DRAG_EASE);
   }
   burst = max(burst, TOUCH_FLASH * strength);
-  ripples.push({ x: tx, y: ty, r: baseR * 0.15, a: 170 });
+  ripples.push({ x: tx, y: ty, r: baseR * 0.15, a: 170, rings: 2 });
+  playTone(TAP_TONE_FREQ + random(-30, 30), TONE_LEVEL * strength);
   // Size is shaped by drag distance/tilt/shake, not by counting taps.
   if (pull > 0) sizeGrowth = min(1.25, sizeGrowth + GROWTH_RATE * strength);
+}
+
+function playTone(freq, level) {
+  if (!tone) return;
+  tone.freq(freq);
+  toneLevel = max(toneLevel, level);
 }
 
 function updateTapPulses() {
@@ -695,14 +720,18 @@ function drawRipples() {
   noFill();
   for (let i = ripples.length - 1; i >= 0; i--) {
     const rp = ripples[i];
-    rp.r *= 1.08;
-    rp.a *= 0.9;
+    rp.r *= 1.05;
+    rp.a *= 0.94;
     if (rp.a < 6) {
       ripples.splice(i, 1);
     } else {
-      stroke(hueBase % 360, satBase * 0.4, 100, rp.a);
-      strokeWeight(2);
-      circle(rp.x, rp.y, rp.r * 2);
+      // Several concentric rings, each thinner and fainter, read as a wave.
+      for (let k = 0; k < (rp.rings || 2); k++) {
+        const rr = rp.r * (1 - k * 0.22);
+        stroke((hueBase + 10) % 360, satBase * 0.4, 100, rp.a * (1 - k * 0.28));
+        strokeWeight(max(0.5, 2 - k * 0.6));
+        circle(rp.x, rp.y, rr * 2);
+      }
     }
   }
   noStroke();
