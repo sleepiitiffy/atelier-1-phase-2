@@ -34,10 +34,12 @@ const SLIME_SETTLE = 0.025;     // how fast a dent sags back (0..1)
 const MIC_THRESHOLD = 0.06;     // mic level that triggers a ripple
 const MIC_COOLDOWN = 700;       // ms between sound reactions
 const MIC_PULSE = 0.12;         // size of the sound-driven wave
-const TONE_LEVEL = 0.12;        // loudness of the oscillator
-const TONE_DECAY = 0.96;        // how fast a tone fades
-const TAP_TONE_FREQ = 220;      // base tone on tap
-const SOUND_TONE_FREQ = 440;    // base tone on loud noise
+const TONE_LEVEL = 0.09;        // softer, cuter loudness
+const TONE_DECAY = 0.93;        // quick, plucky fade
+const TONE_WAVE = 'sine';       // soft waveform (sine/triangle are gentle)
+const TAP_LOW = 330;            // pitch range across the tap surface
+const TAP_HIGH = 660;
+const SOUND_TONE_FREQ = 523;    // gentle chime on loud noise
 const TILT_FORCE = 0.15;
 const TILT_GROWTH = 0.0004;
 const SHAKE_THRESHOLD = 25;
@@ -254,7 +256,7 @@ function setup() {
 
   // Generated sound for taps and loud noises (p5.sound; unlocked by the tap).
   if (typeof p5.Oscillator === 'function') {
-    tone = new p5.Oscillator('sine');
+    tone = new p5.Oscillator(TONE_WAVE);
     tone.amp(0);
     tone.start();
   }
@@ -556,7 +558,7 @@ function draw() {
       const ang = random(360);
       tapPulses.push({ angle: ang, radius: 0, life: MIC_PULSE / TAP_PULSE_SIZE });
       ripples.push({ x: hx + cos(ang) * baseR * 0.5, y: hy + sin(ang) * baseR * 0.5, r: baseR * 0.15, a: 160, rings: 3 });
-      playTone(SOUND_TONE_FREQ + random(-60, 60), TONE_LEVEL);
+      playTone(SOUND_TONE_FREQ, TONE_LEVEL);
       burst = max(burst, 0.6);
       colourGrowth = min(1, colourGrowth + 0.06); // sound enriches colour
       hueBase = (hueBase + SHAKE_HUE_SHIFT * 0.5) % 360;
@@ -696,7 +698,10 @@ function applyTouchReaction(tx, ty, strength, pull) {
   }
   burst = max(burst, TOUCH_FLASH * strength);
   ripples.push({ x: tx, y: ty, r: baseR * 0.15, a: 170, rings: 2 });
-  playTone(TAP_TONE_FREQ + random(-30, 30), TONE_LEVEL * strength);
+  // Pitch follows the tap position around the body (higher toward the top).
+  const tapHue = map(ty, height / 2 + 80, height / 2 - 80, 0, 1, true);
+  const freq = TAP_LOW + constrain(tapHue, 0, 1) * (TAP_HIGH - TAP_LOW);
+  playTone(freq, TONE_LEVEL * strength);
   // Size is shaped by drag distance/tilt/shake, not by counting taps.
   if (pull > 0) sizeGrowth = min(1.25, sizeGrowth + GROWTH_RATE * strength);
 }
