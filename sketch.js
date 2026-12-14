@@ -382,7 +382,7 @@ function drawCreature(cx, cy, baseR, h, s, b, pulse, asym, tOffset, feats, seed)
           const n = da / SLIME_WIDTH;
           const rim = max(0, 1 - abs(n - 0.8) / 0.2);
           const sag = -(1 - n * n) + 0.25 * rim;
-          r += baseR * SLIME_DENT * d.life * sag;
+          r += max(-baseR * 0.4, baseR * SLIME_DENT * d.life * sag);
         }
       }
       // Tap waves are participant-only; the host view is read-only.
@@ -395,7 +395,8 @@ function drawCreature(cx, cy, baseR, h, s, b, pulse, asym, tOffset, feats, seed)
         }
       }
     }
-    radii.push(r);
+    // Never let a dent/wave drive the radius negative — the blob would vanish.
+    radii.push(max(baseR * 0.08, r));
   }
   for (let pass = 0; pass < 3; pass++) {
     const prev = radii.slice();
